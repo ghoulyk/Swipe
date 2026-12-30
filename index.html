@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Profile swipe</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+:root{--bg:#eef1f4;--fg:#17202a;--card:#fff;--keep:#17734a;--drop:#b3362c;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#141a21;--fg:#e8edf2;--card:#202a35;--keep:#2f9e6b;--drop:#d9574c}}
+body{margin:0 auto;max-width:480px;padding:12px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
+button,label{font:inherit;padding:10px 14px;border:1px solid #8886;border-radius:8px;background:var(--card);color:inherit;cursor:pointer}
+#card{background:var(--card);border-radius:14px;overflow:hidden;margin:10px 0}
+#grip{padding:14px;touch-action:none;cursor:grab;user-select:none}
+#grip b{display:block;font-size:20px}
+#stack{position:relative;height:58vh}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff}
+progress{width:100%}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.row>*{flex:1;text-align:center}
+.keep{background:var(--keep);color:#fff}.drop{background:var(--drop);color:#fff}
+</style></head><body>
+<div class="row"><label>Open list (.csv or .xlsx)<input id="file" type="file" hidden></label></div>
+<div id="count">No list loaded.</div><progress id="bar" value="0" max="1"></progress>
+<div id="card"><div id="grip"><b id="user">Open a file to start</b><span id="name">Drag this bar left or right</span><div id="stats"></div></div><div id="stack"><iframe title="Profile preview"></iframe><iframe title="Next profile"></iframe></div></div>
+<div class="row"><button id="full">Open in Instagram (O)</button></div>
+<div class="row"><button class="drop" id="no">← Delete</button><button id="maybe">Maybe (↓)</button><button id="undo">Undo (Z)</button><button class="keep" id="yes">Keep →</button></div>
+<div class="row"><label><input type="checkbox" id="follow"> Full profile follows along</label></div>
+<div class="row"><button id="save">Download kept</button><button id="saveM">Download maybes</button><button id="saveD">Download deleted</button><button id="saveP">Save progress file</button><button id="reset">Start over</button></div>
+<script>
+const $=id=>document.getElementById(id);
+let head=[],rows=[],done=[],key='',u=0,n=0;
+const url=r=>'https://www.instagram.com/'+encodeURIComponent(String(r[u]).trim())+'/';
+const full=()=>{if(rows[done.length])window.open(url(rows[done.length]),'igview','width=600,height=900')};
+function show(){
+  const r=rows[done.length];
+  $('count').textContent=`${done.length} of ${rows.length} reviewed, ${done.filter(d=>d===1).length} kept, ${done.filter(d=>d===2).length} maybe`;
+  $('bar').max=rows.length||1;$('bar').value=done.length;
+  $('user').textContent=r?'@'+r[u]:'List finished';
+  $('name').textContent=r?(r[n]||''):'Download your kept rows below';
+  frames(r,rows[done.length+1]);
+  const val=h=>r&&r[head.indexOf(h)];
+  $('stats').textContent=[['Post count','posts'],['Follower count','followers'],['Following count','following']].filter(([h])=>val(h)).map(([h,t])=>val(h)+' '+t).join(', ');
+}
+// Two frames: one visible, one loading the next profile behind it
+function frames(now,next){
+  const f=[...document.querySelectorAll('iframe')],src=r=>r?url(r)+'embed/':'about:blank';
+  const a=f.find(x=>x.dataset.src===src(now))||f.find(x=>x.dataset.src!==src(next))||f[0];
+  const b=f.find(x=>x!==a);
+  for(const [el,r] of [[a,now],[b,next]])if(el.dataset.src!==src(r)){el.dataset.src=src(r);el.src=src(r)}
+  a.style.visibility='visible';b.style.visibility='hidden';
+}
+function store(){try{localStorage.setItem(key,JSON.stringify(done))}catch(e){alert('This browser is not saving your progress. Use Save progress file before closing.')}}
+function decide(keep){
+  if(!rows[done.length])return;
+  done.push(+keep);store();show();
+  if($('follow').checked)full();
+}
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  const buf=await f.arrayBuffer(),b=new Uint8Array(buf);
+  const wb=b[0]==80&&b[1]==75?XLSX.read(b,{type:'array'}):XLSX.read(new TextDecoder().decode(buf),{type:'string',raw:true});
+  const all=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false,defval:''});
+  head=all[0];
+  let past=[];const d=head.indexOf('Swipe decision');
+  if(d>=0){past=all.slice(1).map(r=>r.splice(d,1)[0]);head.splice(d,1)}
+  u=head.findIndex(h=>/^user ?name$/i.test(h));
+  if(u<0){alert('No "Username" column found in this file.');return}
+  n=head.findIndex(h=>/^full ?name$/i.test(h));
+  rows=all.slice(1).filter(r=>r[u]);
+  key='swipe:'+rows.length+':'+rows.slice(0,5).map(r=>r[u]).join();
+  try{done=JSON.parse(localStorage.getItem(key))||[]}catch(x){done=[]}
+  const codes={kept:1,deleted:0,maybe:2},fromFile=[];
+  for(const v of past){if(!(v in codes))break;fromFile.push(codes[v])}
+  if(fromFile.length>done.length){done=fromFile;store()}
+  show();remember();
+};
+// Keep the list on this device so it reopens by itself
+const store2=mode=>new Promise((ok,no)=>{const q=indexedDB.open('swipe',1);
+  q.onupgradeneeded=()=>q.result.createObjectStore('s');
+  q.onsuccess=()=>ok(q.result.transaction('s',mode).objectStore('s'));q.onerror=no});
+async function remember(){try{(await store2('readwrite')).put({head,rows,key},'list')}catch(e){}}
+(async()=>{try{
+  const q=(await store2('readonly')).get('list');
+  q.onsuccess=()=>{const v=q.result;if(!v||rows.length)return;
+    ({head,rows,key}=v);
+    u=head.findIndex(h=>/^user ?name$/i.test(h));n=head.findIndex(h=>/^full ?name$/i.test(h));
+    try{done=JSON.parse(localStorage.getItem(key))||[]}catch(x){done=[]}
+    show()};
+}catch(e){}})();
+$('maybe').onclick=()=>decide(2);$('yes').onclick=()=>decide(true);$('no').onclick=()=>decide(false);
+$('undo').onclick=()=>{done.pop();store();show();if($('follow').checked)full()};
+$('full').onclick=full;
+$('reset').onclick=()=>{if(confirm('Erase all your decisions for this list?')){done=[];store();show()}};
+function download(table,file){
+  const safe=v=>/^[=+\-@]/.test(v)?"'"+v:String(v);
+  const csv=table.map(r=>head.concat(table[0].length>head.length?['']:[]).map((h,i)=>'"'+safe(r[i]??'').replace(/"/g,'""')+'"').join(',')).join('\r\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));
+  a.download=file;a.click();
+}
+function save(code,label){
+  const kept=rows.filter((r,i)=>done[i]===code);
+  if(!kept.length){alert('No '+label+' rows yet.');return}
+  download([head,...kept],label+'_profiles.csv');
+}
+$('saveP').onclick=()=>{
+  if(!rows.length)return;
+  const names=['deleted','kept','maybe'];
+  download([[...head,'Swipe decision'],...rows.map((r,i)=>[...head.map((h,j)=>r[j]??''),names[done[i]]||''])],'swipe_progress.csv');
+};
+$('save').onclick=()=>save(1,'kept');$('saveM').onclick=()=>save(2,'maybe');$('saveD').onclick=()=>save(0,'deleted');
+document.onkeydown=e=>{
+  if(e.repeat)return;
+  if(e.key=='ArrowRight')decide(true);
+  if(e.key=='ArrowLeft')decide(false);
+  if(e.key=='ArrowDown'){e.preventDefault();decide(2)}
+  if(e.key.toLowerCase()=='z')$('undo').click();
+  if(e.key.toLowerCase()=='o')full();
+};
+let x=null;const g=$('grip'),c=$('card');
+g.onpointerdown=e=>{x=e.clientX;g.setPointerCapture(e.pointerId)};
+g.onpointermove=e=>{if(x!==null)c.style.transform=`translateX(${e.clientX-x}px) rotate(${(e.clientX-x)/30}deg)`};
+g.onpointerup=e=>{const d=e.clientX-x;x=null;c.style.transform='';if(Math.abs(d)>80)decide(d>0)};
+g.onpointercancel=()=>{x=null;c.style.transform=''};
+</script></body></html>
